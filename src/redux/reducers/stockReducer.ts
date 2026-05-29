@@ -29,7 +29,7 @@ export const stockReducer = (state = initialState, action: { type: StockAction; 
           error: null,
         };
       }
-      return state;
+      return { ...state, error: null };
 
     case StockAction.STOCK_PRICE_UPDATE:
       if (action.payload.type === 'trade') {
