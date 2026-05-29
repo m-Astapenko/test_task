@@ -1,34 +1,69 @@
 import { ofType } from 'redux-observable';
-import { catchError, delay, of } from "rxjs";
-import { map, mergeMap, takeUntil } from 'rxjs/operators';
-import { createWebSocketConnection } from "../../services/websocket.ts";
-import { ITradeTdo } from "../../types/trade.ts";
+import { merge } from 'rxjs';
+import { filter, finalize, ignoreElements, map, switchMap, takeUntil, tap } from 'rxjs/operators';
+import { stockWebSocket } from '../../services/websocket.ts';
+import { wsLog } from '../../services/wsLogger.ts';
+import { ITradeTdo } from '../../types/trade.ts';
 import {
-  startStocksWebSocket,
   StockAction,
   stocksWebSocketError,
-  stocksWebSocketPriceUpdate
-} from "../actions/stockActions.ts";
+  stocksWebSocketPriceUpdate,
+} from '../actions/stockActions.ts';
 
-const wsConnection = createWebSocketConnection();
+const isTradeForSymbol = (message: unknown, symbol: string): message is ITradeTdo =>
+  typeof message === 'object' &&
+  message !== null &&
+  (message as ITradeTdo).type === 'trade' &&
+  (message as ITradeTdo).data.every((trade) => trade.s === symbol);
 
 export const stockEpic = (action$: any) =>
-  action$.pipe(
-    ofType(StockAction.START_WEBSOCKET),
-    mergeMap((action: any) => {
-      const symbol = action.payload;
+  merge(
+    stockWebSocket.connectionErrors$.pipe(
+      map((message) => stocksWebSocketError(message))
+    ),
+    action$.pipe(
+      ofType(StockAction.STOP_WEBSOCKET),
+      tap((action: { payload?: string }) => {
+        wsLog('epic STOP_WEBSOCKET', { payload: action.payload });
+        stockWebSocket.unsubscribe();
+      }),
+      ignoreElements()
+    ),
+    action$.pipe(
+      ofType(StockAction.START_WEBSOCKET),
+      tap((action: { payload: string }) => {
+        wsLog('epic START_WEBSOCKET', { symbol: action.payload });
+      }),
+      switchMap((action: { payload: string }) => {
+        const symbol = action.payload;
 
-      wsConnection.subscribe(symbol);
+        stockWebSocket.subscribe(symbol);
 
-      return wsConnection.socket.pipe(
-        map((message) => stocksWebSocketPriceUpdate(message as ITradeTdo)),
-        takeUntil(action$.pipe(ofType(StockAction.STOP_WEBSOCKET))),
-        catchError((error) =>
-          of(
-            stocksWebSocketError(error.message || 'WebSocket Error'),
-            startStocksWebSocket(symbol)
-          ).pipe(delay(3000))
-        )
-      );
-    })
+        wsLog('epic listening on messages$', { symbol });
+
+        return stockWebSocket.messages$.pipe(
+          tap((message) => {
+            const matches = isTradeForSymbol(message, symbol);
+            wsLog(matches ? 'epic trade accepted' : 'epic message filtered out', {
+              symbol,
+              messageType:
+                typeof message === 'object' && message !== null
+                  ? (message as { type?: string }).type
+                  : typeof message,
+            });
+          }),
+          filter((message) => isTradeForSymbol(message, symbol)),
+          map((message) => stocksWebSocketPriceUpdate(message)),
+          takeUntil(
+            action$.pipe(
+              ofType(StockAction.STOP_WEBSOCKET),
+              tap(() => wsLog('epic takeUntil: STOP_WEBSOCKET', { symbol }))
+            )
+          ),
+          finalize(() =>
+            wsLog('epic inner stream finalized (symbol change or STOP)', { symbol })
+          )
+        );
+      })
+    )
   );

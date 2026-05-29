@@ -1,5 +1,5 @@
 import { Alert, Box, Button, Grid, Stack } from "@mui/material";
-import { useCallback, useEffect } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useDispatch, useSelector } from "react-redux";
 import { startStocksWebSocket, stopStocksWebSocket } from "../redux/actions/stockActions.ts";
 import { stocksSelector } from "../redux/selectors/stocksSelector.ts";
@@ -16,9 +16,16 @@ const Stocks = () => {
     return Promise.resolve()
   }, [dispatch])
 
+  const symbolRef = useRef(symbol);
+  symbolRef.current = symbol;
+
   useEffect(() => {
-    () => dispatch(stopStocksWebSocket(symbol))
-  }, [])
+    return () => {
+      if (symbolRef.current) {
+        dispatch(stopStocksWebSocket(symbolRef.current));
+      }
+    };
+  }, [dispatch]);
 
   return (
     <Box sx={{width: '500px'}}>
